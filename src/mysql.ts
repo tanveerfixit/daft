@@ -17,8 +17,8 @@ const resolveDbHost = () => {
 };
 
 // SECURITY: Credentials must come from environment variables (FINDING-001)
-if (process.env.DB_PASS === undefined) {
-  throw new Error('[SECURITY FATAL] DB_PASS is not set in the .env file. Refusing to start with insecure credentials.');
+if (process.env.DB_PASS === undefined && process.env.DB_PASSWORD === undefined) {
+  throw new Error('[SECURITY FATAL] DB_PASS or DB_PASSWORD is not set in the .env file. Refusing to start with insecure credentials.');
 }
 
 /**

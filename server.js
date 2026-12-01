@@ -1730,8 +1730,8 @@ var init_mysql = __esm({
       if (!host || host.toLowerCase() === "localhost") return "127.0.0.1";
       return host;
     };
-    if (process.env.DB_PASS === void 0) {
-      throw new Error("[SECURITY FATAL] DB_PASS is not set in the .env file. Refusing to start with insecure credentials.");
+    if (process.env.DB_PASS === void 0 && process.env.DB_PASSWORD === void 0) {
+      throw new Error("[SECURITY FATAL] DB_PASS or DB_PASSWORD is not set in the .env file. Refusing to start with insecure credentials.");
     }
     businessTzCache = /* @__PURE__ */ new Map();
     currentHost = resolveDbHost();
