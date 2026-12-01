@@ -1075,7 +1075,11 @@ const GettingStarted: React.FC<GettingStartedProps> = ({ initialTab }) => {
       if (response.ok) {
         setMessage({ type: 'success', text: 'Company information saved successfully!' });
       } else {
-        setMessage({ type: 'error', text: 'Failed to save company information.' });
+        const errData = await response.json().catch(() => ({}));
+        const errMsg = response.status === 401
+          ? 'Your session has expired. Please sign in again.'
+          : (errData.error || 'Failed to save company information.');
+        setMessage({ type: 'error', text: errMsg });
       }
     } catch (err) {
       setMessage({ type: 'error', text: 'An error occurred.' });

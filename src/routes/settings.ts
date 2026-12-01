@@ -140,12 +140,19 @@ router.post('/settings/auth', async (req: any, res, next) => {
 
 router.get('/company', async (req: any, res, next) => {
   try {
-    const business: any = await queryOne('SELECT * FROM businesses WHERE id=?', [req.user.business_id]);
+    const businessId = req.user?.business_id;
+    if (!businessId) {
+      return res.json({
+        name: '', email: '', phone: '', subdomain: '',
+        address: '', city: '', state: '', zip_code: '', country: 'Ireland', vat_number: ''
+      });
+    }
+    const business: any = await queryOne('SELECT * FROM businesses WHERE id=?', [businessId]);
     const branchId = req.user?.branch_id;
     let branch: any = null;
     if (branchId) {
       try {
-        branch = await queryOne('SELECT * FROM branches WHERE id=? AND business_id=?', [branchId, req.user.business_id]);
+        branch = await queryOne('SELECT * FROM branches WHERE id=? AND business_id=?', [branchId, businessId]);
       } catch (err) {
         console.warn('[GET /company] branch query fallback:', err);
       }
@@ -183,26 +190,55 @@ const companySchema = z.object({
 
 router.post('/company', async (req: any, res, next) => {
   try {
+    const businessId = req.user?.business_id;
+    if (!businessId) {
+      return res.status(400).json({ error: 'No business associated with this account.' });
+    }
+
     const data = companySchema.parse(req.body);
     const { name, email, phone, subdomain, address, city, state, zip_code, country, vat_number } = data;
-    const safeName = name && name.trim() ? name.trim() : null;
+    const nonEmpty = (v?: string | null) => (v && v.trim() ? v.trim() : null);
+    const safeName = nonEmpty(name);
+    const safeEmail = nonEmpty(email);
+    const safePhone = nonEmpty(phone);
+    const safeSubdomain = nonEmpty(subdomain);
+    const safeAddress = nonEmpty(address);
+    const safeCity = nonEmpty(city);
+    const safeState = nonEmpty(state);
+    const safeZip = nonEmpty(zip_code);
+    const safeCountry = nonEmpty(country);
+    const safeVat = nonEmpty(vat_number);
     const branchId = req.user?.branch_id;
+
     if (branchId) {
       try {
-        await execute('UPDATE branches SET name=COALESCE(?, name), email=COALESCE(NULLIF(?, \'\'), email), phone=COALESCE(NULLIF(?, \'\'), phone), address=COALESCE(NULLIF(?, \'\'), address), vat_number=COALESCE(?, vat_number) WHERE id=? AND business_id=?',
-          [safeName, email ?? '', phone ?? '', address ?? '', vat_number || null, branchId, req.user.business_id]);
-      } catch (branchErr: any) {
-        await execute('UPDATE branches SET name=COALESCE(?, name), email=COALESCE(NULLIF(?, \'\'), email), phone=COALESCE(NULLIF(?, \'\'), phone), address=COALESCE(NULLIF(?, \'\'), address) WHERE id=? AND business_id=?',
-          [safeName, email ?? '', phone ?? '', address ?? '', branchId, req.user.business_id]);
+        await execute(
+          'UPDATE branches SET name=COALESCE(?, name), email=COALESCE(?, email), phone=COALESCE(?, phone), address=COALESCE(?, address), vat_number=COALESCE(?, vat_number) WHERE id=? AND business_id=?',
+          [safeName, safeEmail, safePhone, safeAddress, safeVat, branchId, businessId]
+        );
+      } catch {
+        await execute(
+          'UPDATE branches SET name=COALESCE(?, name), email=COALESCE(?, email), phone=COALESCE(?, phone), address=COALESCE(?, address) WHERE id=? AND business_id=?',
+          [safeName, safeEmail, safePhone, safeAddress, branchId, businessId]
+        );
       }
     }
+
     try {
-      await execute('UPDATE businesses SET name=COALESCE(?, name), email=COALESCE(NULLIF(?, \'\'), email), phone=COALESCE(NULLIF(?, \'\'), phone), subdomain=COALESCE(NULLIF(?, \'\'), subdomain), address=COALESCE(NULLIF(?, \'\'), address), city=COALESCE(NULLIF(?, \'\'), city), state=COALESCE(NULLIF(?, \'\'), state), zip_code=COALESCE(NULLIF(?, \'\'), zip_code), country=COALESCE(NULLIF(?, \'\'), country), vat_number=COALESCE(?, vat_number) WHERE id=?',
-        [safeName, email ?? '', phone ?? '', subdomain ?? '', address ?? '', city ?? '', state ?? '', zip_code ?? '', country ?? '', vat_number || null, req.user.business_id]);
+      await execute(
+        'UPDATE businesses SET name=COALESCE(?, name), email=COALESCE(?, email), phone=COALESCE(?, phone), subdomain=COALESCE(?, subdomain), address=COALESCE(?, address), city=COALESCE(?, city), state=COALESCE(?, state), zip_code=COALESCE(?, zip_code), country=COALESCE(?, country), vat_number=COALESCE(?, vat_number) WHERE id=?',
+        [safeName, safeEmail, safePhone, safeSubdomain, safeAddress, safeCity, safeState, safeZip, safeCountry, safeVat, businessId]
+      );
     } catch (busErr: any) {
-      await execute('UPDATE businesses SET name=COALESCE(?, name), email=COALESCE(NULLIF(?, \'\'), email), phone=COALESCE(NULLIF(?, \'\'), phone), subdomain=COALESCE(NULLIF(?, \'\'), subdomain), address=COALESCE(NULLIF(?, \'\'), address), city=COALESCE(NULLIF(?, \'\'), city), state=COALESCE(NULLIF(?, \'\'), state), zip_code=COALESCE(NULLIF(?, \'\'), zip_code), country=COALESCE(NULLIF(?, \'\'), country) WHERE id=?',
-        [safeName, email ?? '', phone ?? '', subdomain ?? '', address ?? '', city ?? '', state ?? '', zip_code ?? '', country ?? '', req.user.business_id]);
+      if (busErr?.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ error: 'This subdomain is already in use by another business.' });
+      }
+      await execute(
+        'UPDATE businesses SET name=COALESCE(?, name), email=COALESCE(?, email), phone=COALESCE(?, phone), address=COALESCE(?, address) WHERE id=?',
+        [safeName, safeEmail, safePhone, safeAddress, businessId]
+      );
     }
+
     res.json({ success: true });
   } catch (e: any) {
     console.error('[POST /company] error:', e);
