@@ -80,7 +80,7 @@ function createPoolWithHost(host: string) {
     port: Number(process.env.DB_PORT) || 3306,
     database: process.env.DB_NAME,
     user: process.env.DB_USER,
-    password: process.env.DB_PASS,
+    password: process.env.DB_PASS ?? process.env.DB_PASSWORD,
     waitForConnections: true,
     connectionLimit: Number(process.env.DB_CONNECTION_LIMIT) || 15,
     maxIdle: Number(process.env.DB_MAX_IDLE) || 10,

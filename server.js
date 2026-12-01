@@ -25,12 +25,17 @@ function loadEnv() {
     throw new Error(`[ENV VALIDATION FATAL] Invalid environment configuration: ${formatted}`);
   }
   const data = parsed.data;
-  const fallbackJwtSeed = `epos:${data.DB_USER}:${data.DB_NAME}:${data.DB_PASS}:jwt_v1`;
+  const resolvedDbPass = data.DB_PASS ?? data.DB_PASSWORD;
+  if (resolvedDbPass === void 0) {
+    throw new Error("[ENV VALIDATION FATAL] Invalid environment configuration: DB_PASS or DB_PASSWORD must be defined in environment");
+  }
+  const fallbackJwtSeed = `epos:${data.DB_USER}:${data.DB_NAME}:${resolvedDbPass}:jwt_v1`;
   const derivedJwtSecret = crypto.createHash("sha256").update(fallbackJwtSeed).digest("hex");
   const resolvedJwtSecret = data.JWT_SECRET || derivedJwtSecret;
-  const resolvedEncryptionKey = data.ENCRYPTION_KEY || data.JWT_SECRET || crypto.createHash("sha256").update(`epos:${data.DB_USER}:${data.DB_PASS}:aes_gcm_v1`).digest("hex");
+  const resolvedEncryptionKey = data.ENCRYPTION_KEY || data.JWT_SECRET || crypto.createHash("sha256").update(`epos:${data.DB_USER}:${resolvedDbPass}:aes_gcm_v1`).digest("hex");
   return {
     ...data,
+    DB_PASS: resolvedDbPass,
     RESOLVED_JWT_SECRET: resolvedJwtSecret,
     RESOLVED_ENCRYPTION_KEY: resolvedEncryptionKey
   };
@@ -50,7 +55,8 @@ var init_env = __esm({
       DB_PORT: z.coerce.number().int().positive().default(3306),
       DB_NAME: z.string().trim().min(1, "DB_NAME is required"),
       DB_USER: z.string().trim().min(1, "DB_USER is required"),
-      DB_PASS: z.string({ message: "DB_PASS must be defined in environment" }),
+      DB_PASS: z.string().optional(),
+      DB_PASSWORD: z.string().optional(),
       DB_CONNECTION_LIMIT: z.coerce.number().int().positive().default(15),
       DB_MAX_IDLE: z.coerce.number().int().positive().default(10),
       DB_IDLE_TIMEOUT: z.coerce.number().int().positive().default(6e4),
@@ -198,7 +204,7 @@ function createPoolWithHost(host) {
     port: Number(process.env.DB_PORT) || 3306,
     database: process.env.DB_NAME,
     user: process.env.DB_USER,
-    password: process.env.DB_PASS,
+    password: process.env.DB_PASS ?? process.env.DB_PASSWORD,
     waitForConnections: true,
     connectionLimit: Number(process.env.DB_CONNECTION_LIMIT) || 15,
     maxIdle: Number(process.env.DB_MAX_IDLE) || 10,
