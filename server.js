@@ -5894,8 +5894,43 @@ async function dispatchEodSavedSms(params) {
     const recipients = parseRecipients(cfg.eod_recipient_phones);
     if (recipients.length === 0) return;
     const branchName = await resolveBranchLabel(params.branchId);
-    const diffPrefix = params.cashDiff >= 0 ? "+" : "";
-    const msg = `[${branchName}] EOD ${params.reportDate} ${params.isUpdate ? "Updated" : "Saved"}: Sales \u20AC${params.totalSales.toFixed(2)}, Deposits \u20AC${params.totalDeposits.toFixed(2)}, Cash \u20AC${params.cashCounted.toFixed(2)} (Diff ${diffPrefix}\u20AC${params.cashDiff.toFixed(2)}) by ${params.savedBy}.`;
+    const totalCash = Number(params.totalCash ?? 0);
+    const totalCard = Number(params.totalCard ?? 0);
+    const totalOther = Number(params.totalOther ?? 0);
+    const totalWallet = Number(params.totalWallet ?? 0);
+    const totalRealMoneyIn = totalCash + totalCard + totalOther;
+    const fmt = (n) => `\u20AC${n.toFixed(2)}`;
+    const lines = [
+      `END OF DAY REPORT${params.isUpdate ? " (UPDATED)" : ""}`,
+      `${branchName} | ${params.reportDate}`,
+      `--------------------`,
+      `TODAY'S SALES`
+    ];
+    if (totalWallet > 5e-3) {
+      lines.push(`Cash & Card: ${fmt(params.totalSales - totalWallet)}`);
+      lines.push(`Paid by Wallet: ${fmt(totalWallet)}`);
+    }
+    lines.push(`Total Today Sales: ${fmt(params.totalSales)}`);
+    if (Math.abs(params.totalDeposits) > 5e-3) {
+      lines.push(`--------------------`);
+      lines.push(params.totalDeposits < -5e-3 ? `DEPOSIT REFUNDS` : `NEW DEPOSITS`);
+      lines.push(`Wallet Deposits: ${fmt(params.totalDeposits)}`);
+    }
+    lines.push(`--------------------`);
+    lines.push(`REAL MONEY IN`);
+    lines.push(`Cash: ${fmt(totalCash)}`);
+    lines.push(`Card: ${fmt(totalCard)}`);
+    if (Math.abs(totalOther) > 5e-3) {
+      lines.push(`Other: ${fmt(totalOther)}`);
+    }
+    lines.push(`${Math.abs(totalOther) > 5e-3 ? "Total Money In" : "Total Cash & Card"}: ${fmt(totalRealMoneyIn)}`);
+    if (params.comments && params.comments.trim()) {
+      lines.push(`--------------------`);
+      lines.push(`Notes: ${params.comments.trim()}`);
+    }
+    lines.push(`--------------------`);
+    lines.push(`Saved by: ${params.savedBy}`);
+    const msg = lines.join("\n");
     await sendSendmodeSms({
       businessId: params.businessId,
       branchId: params.branchId,
@@ -8564,8 +8599,15 @@ var init_reports = __esm({
           reportDate,
           totalSales: serverTotalSales,
           totalDeposits: serverTotalDeposits,
+          totalCash: serverTotalCash,
+          totalCard: serverTotalCard,
+          totalOther: serverTotalOther,
+          totalWallet: serverTotalWallet,
+          startingBalance,
           cashCounted,
           cashDiff: serverCashDiff,
+          cardCounted,
+          comments,
           savedBy: req.user?.name || "Staff",
           isUpdate: Boolean(prevReport)
         });

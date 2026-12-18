@@ -242,8 +242,15 @@ export async function dispatchEodSavedSms(params: {
   reportDate: string;
   totalSales: number;
   totalDeposits: number;
+  totalCash?: number;
+  totalCard?: number;
+  totalOther?: number;
+  totalWallet?: number;
+  startingBalance?: number;
   cashCounted: number;
   cashDiff: number;
+  cardCounted?: number;
+  comments?: string;
   savedBy: string;
   isUpdate: boolean;
 }): Promise<void> {
@@ -255,8 +262,49 @@ export async function dispatchEodSavedSms(params: {
     if (recipients.length === 0) return;
 
     const branchName = await resolveBranchLabel(params.branchId);
-    const diffPrefix = params.cashDiff >= 0 ? '+' : '';
-    const msg = `[${branchName}] EOD ${params.reportDate} ${params.isUpdate ? 'Updated' : 'Saved'}: Sales €${params.totalSales.toFixed(2)}, Deposits €${params.totalDeposits.toFixed(2)}, Cash €${params.cashCounted.toFixed(2)} (Diff ${diffPrefix}€${params.cashDiff.toFixed(2)}) by ${params.savedBy}.`;
+    const totalCash = Number(params.totalCash ?? 0);
+    const totalCard = Number(params.totalCard ?? 0);
+    const totalOther = Number(params.totalOther ?? 0);
+    const totalWallet = Number(params.totalWallet ?? 0);
+    const totalRealMoneyIn = totalCash + totalCard + totalOther;
+    const fmt = (n: number) => `€${n.toFixed(2)}`;
+
+    const lines: string[] = [
+      `END OF DAY REPORT${params.isUpdate ? ' (UPDATED)' : ''}`,
+      `${branchName} | ${params.reportDate}`,
+      `--------------------`,
+      `TODAY'S SALES`
+    ];
+    if (totalWallet > 0.005) {
+      lines.push(`Cash & Card: ${fmt(params.totalSales - totalWallet)}`);
+      lines.push(`Paid by Wallet: ${fmt(totalWallet)}`);
+    }
+    lines.push(`Total Today Sales: ${fmt(params.totalSales)}`);
+
+    if (Math.abs(params.totalDeposits) > 0.005) {
+      lines.push(`--------------------`);
+      lines.push(params.totalDeposits < -0.005 ? `DEPOSIT REFUNDS` : `NEW DEPOSITS`);
+      lines.push(`Wallet Deposits: ${fmt(params.totalDeposits)}`);
+    }
+
+    lines.push(`--------------------`);
+    lines.push(`REAL MONEY IN`);
+    lines.push(`Cash: ${fmt(totalCash)}`);
+    lines.push(`Card: ${fmt(totalCard)}`);
+    if (Math.abs(totalOther) > 0.005) {
+      lines.push(`Other: ${fmt(totalOther)}`);
+    }
+    lines.push(`${Math.abs(totalOther) > 0.005 ? 'Total Money In' : 'Total Cash & Card'}: ${fmt(totalRealMoneyIn)}`);
+
+    if (params.comments && params.comments.trim()) {
+      lines.push(`--------------------`);
+      lines.push(`Notes: ${params.comments.trim()}`);
+    }
+
+    lines.push(`--------------------`);
+    lines.push(`Saved by: ${params.savedBy}`);
+
+    const msg = lines.join('\n');
 
     await sendSendmodeSms({
       businessId: params.businessId,

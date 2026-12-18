@@ -1517,6 +1517,11 @@ export default function EndOfDay() {
     'Other': 0,
     'Refunds': 0
   });
+  const [countedInputs, setCountedInputs] = useState<{ Cash: string; Card: string; Other: string }>({
+    Cash: '',
+    Card: '',
+    Other: ''
+  });
 
   const [printLayout, setPrintLayout] = useState<'thermal' | 'a4' | null>(null);
   const [showPrintOptions, setShowPrintOptions] = useState(false);
@@ -1563,6 +1568,13 @@ export default function EndOfDay() {
         'Other': 0,
         'Refunds': 0
       };
+      const nextInputs = {
+        Cash: data.cashCounted !== null && data.cashCounted !== undefined && Number(data.cashCounted) !== 0
+          ? String(Number(data.cashCounted))
+          : '',
+        Card: '',
+        Other: ''
+      };
       if (Array.isArray(data.savedPayments)) {
         for (const sp of data.savedPayments) {
           const pt = String(sp.payment_type || '');
@@ -1570,12 +1582,15 @@ export default function EndOfDay() {
           if (pt === 'Card' || pt === 'Debit Card') {
             nextCounted['Card'] = cVal;
             nextCounted['Debit Card'] = cVal;
+            nextInputs.Card = cVal !== 0 ? String(cVal) : '';
           } else if (pt === 'Other') {
             nextCounted['Other'] = cVal;
+            nextInputs.Other = cVal !== 0 ? String(cVal) : '';
           }
         }
       }
       setCountedValues(nextCounted);
+      setCountedInputs(nextInputs);
       setComments(data.comments || '');
     } catch (error) {
       console.error('Error fetching EOD data:', error);
@@ -1650,6 +1665,11 @@ export default function EndOfDay() {
     .filter(p => isRefundPayment(p))
     .reduce((sum, p) => sum + Math.abs(Number(p.amount) || 0), 0);
 
+  const isCashEntered = countedInputs.Cash.trim() !== '';
+  const isCardEntered = countedInputs.Card.trim() !== '';
+  const isOtherEntered = countedInputs.Other.trim() !== '';
+  const hasAnyCount = isCashEntered || isCardEntered || isOtherEntered;
+
   const cashCounted = countedValues['Cash'] || 0;
   const countedCashNet = cashCounted - startingBalance;
   const diffCash = countedCashNet - totalCashSales;
@@ -1660,10 +1680,24 @@ export default function EndOfDay() {
   const otherCounted = countedValues['Other'] || 0;
   const diffOther = otherCounted - totalOtherSales;
 
-  // Countable Drawer + Terminal Total (excludes internal virtual Wallet redemptions so cashiers never get false discrepancies)
+  // Countable Drawer + Terminal Total (excludes internal virtual Wallet redemptions and unentered counts)
   const calculatedTotal = totalCashSales + totalCardSales + totalOtherSales;
-  const countedTotal = countedCashNet + cardCounted + otherCounted;
-  const diffTotal = countedTotal - calculatedTotal;
+  const countedTotal = (isCashEntered ? countedCashNet : 0) + (isCardEntered ? cardCounted : 0) + (isOtherEntered ? otherCounted : 0);
+  const diffTotal =
+    (isCashEntered ? diffCash : 0) +
+    (isCardEntered ? diffCard : 0) +
+    (isOtherEntered ? diffOther : 0);
+
+  const handleCountInputChange = (field: 'Cash' | 'Card' | 'Other', rawValue: string) => {
+    const parsed = parseFloat(rawValue);
+    const numVal = Number.isFinite(parsed) ? parsed : 0;
+    setCountedInputs(prev => ({ ...prev, [field]: rawValue }));
+    if (field === 'Card') {
+      setCountedValues(prev => ({ ...prev, Card: numVal, 'Debit Card': numVal }));
+    } else {
+      setCountedValues(prev => ({ ...prev, [field]: numVal }));
+    }
+  };
 
   const formatMoney = (amount: number, showSign: boolean = false) => {
     const formatted = Math.abs(amount).toLocaleString('en-IE', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -1963,9 +1997,9 @@ export default function EndOfDay() {
                         type="number" 
                         step="0.01" 
                         id="mobileCashCounted"
-                        value={cashCounted || ''} 
-                        onChange={(e) => setCountedValues(prev => ({ ...prev, Cash: parseFloat(e.target.value) || 0 }))}
-                        placeholder="0.00"
+                        value={countedInputs.Cash} 
+                        onChange={(e) => handleCountInputChange('Cash', e.target.value)}
+                        placeholder=""
                         className="w-full text-right px-2.5 py-1 text-sm bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500"
                       />
                     </div>
@@ -2007,12 +2041,14 @@ export default function EndOfDay() {
                     </div>
                     <div className="bg-[#f8f9fa] dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-medium">Net Counted</div>
-                      <div className="font-mono font-bold text-slate-900 dark:text-white text-[13px] mt-0.5">{formatMoney(countedCashNet)}</div>
+                      <div className="font-mono font-bold text-slate-900 dark:text-white text-[13px] mt-0.5">
+                        {isCashEntered ? formatMoney(countedCashNet) : '—'}
+                      </div>
                     </div>
                     <div className="bg-[#f8f9fa] dark:bg-slate-900 p-2 border border-slate-200 dark:border-slate-800">
                       <div className="text-[10px] text-slate-500 dark:text-slate-400 uppercase font-medium">Difference</div>
-                      <div className={`font-mono font-bold text-[13px] mt-0.5 ${diffCash === 0 ? 'text-emerald-600' : diffCash > 0 ? 'text-blue-600' : 'text-red-600'}`}>
-                        {formatMoney(diffCash, true)}
+                      <div className={`font-mono font-bold text-[13px] mt-0.5 ${!isCashEntered ? 'text-slate-400' : diffCash === 0 ? 'text-emerald-600' : diffCash > 0 ? 'text-blue-600' : 'text-red-600'}`}>
+                        {isCashEntered ? formatMoney(diffCash, true) : '—'}
                       </div>
                     </div>
                   </div>
@@ -2042,16 +2078,16 @@ export default function EndOfDay() {
                         type="number" 
                         step="0.01" 
                         id="mobileCardCounted"
-                        value={cardCounted || ''} 
-                        onChange={(e) => setCountedValues(prev => ({ ...prev, Card: parseFloat(e.target.value) || 0, 'Debit Card': parseFloat(e.target.value) || 0 }))}
-                        placeholder="0.00"
+                        value={countedInputs.Card} 
+                        onChange={(e) => handleCountInputChange('Card', e.target.value)}
+                        placeholder=""
                         className="w-32 text-right px-2 py-1 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500"
                       />
                     </div>
                     <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100 dark:border-slate-800">
                       <span className="text-slate-500">Difference:</span>
-                      <span className={`font-mono font-semibold ${diffCard === 0 ? 'text-slate-600 dark:text-slate-300' : diffCard > 0 ? 'text-blue-600' : 'text-red-600'}`}>
-                        {formatMoney(diffCard, true)}
+                      <span className={`font-mono font-semibold ${!isCardEntered ? 'text-slate-400' : diffCard === 0 ? 'text-slate-600 dark:text-slate-300' : diffCard > 0 ? 'text-blue-600' : 'text-red-600'}`}>
+                        {isCardEntered ? formatMoney(diffCard, true) : '—'}
                       </span>
                     </div>
                   </div>
@@ -2083,16 +2119,16 @@ export default function EndOfDay() {
                         <input 
                           type="number" 
                           step="0.01" 
-                          value={otherCounted || ''} 
-                          onChange={(e) => setCountedValues(prev => ({ ...prev, Other: parseFloat(e.target.value) || 0 }))}
-                          placeholder="0.00"
+                          value={countedInputs.Other} 
+                          onChange={(e) => handleCountInputChange('Other', e.target.value)}
+                          placeholder=""
                           className="w-32 text-right px-2 py-1 text-sm bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 font-mono text-slate-900 dark:text-white focus:outline-none focus:ring-1 focus:ring-sky-500"
                         />
                       </div>
                       <div className="flex items-center justify-between text-xs pt-1 border-t border-slate-100 dark:border-slate-800">
                         <span className="text-slate-500">Difference:</span>
-                        <span className={`font-mono font-semibold ${diffOther === 0 ? 'text-slate-600 dark:text-slate-300' : diffOther > 0 ? 'text-blue-600' : 'text-red-600'}`}>
-                          {formatMoney(diffOther, true)}
+                        <span className={`font-mono font-semibold ${!isOtherEntered ? 'text-slate-400' : diffOther === 0 ? 'text-slate-600 dark:text-slate-300' : diffOther > 0 ? 'text-blue-600' : 'text-red-600'}`}>
+                          {isOtherEntered ? formatMoney(diffOther, true) : '—'}
                         </span>
                       </div>
                     </div>
@@ -2105,8 +2141,8 @@ export default function EndOfDay() {
                 <div className="flex items-center justify-between">
                   <div>
                     <div className="text-[11px] uppercase tracking-wider text-slate-500 dark:text-slate-400 font-bold">Total Drawer / Terminal Diff</div>
-                    <div className={`text-xl font-mono font-bold mt-0.5 ${diffTotal === 0 ? 'text-emerald-700 dark:text-emerald-400' : diffTotal > 0 ? 'text-blue-700 dark:text-sky-400' : 'text-red-700 dark:text-red-400'}`}>
-                      {formatMoney(diffTotal, true)}
+                    <div className={`text-xl font-mono font-bold mt-0.5 ${!hasAnyCount ? 'text-slate-400' : diffTotal === 0 ? 'text-emerald-700 dark:text-emerald-400' : diffTotal > 0 ? 'text-blue-700 dark:text-sky-400' : 'text-red-700 dark:text-red-400'}`}>
+                      {hasAnyCount ? formatMoney(diffTotal, true) : '—'}
                     </div>
                   </div>
                   <div className="text-right">
@@ -2114,7 +2150,7 @@ export default function EndOfDay() {
                     <div className="font-mono text-sm font-bold text-slate-900 dark:text-white mt-0.5">
                       <span>{formatMoney(calculatedTotal)}</span>
                       <span className="text-slate-400 mx-1.5 font-normal">/</span>
-                      <span>{formatMoney(countedTotal)}</span>
+                      <span>{hasAnyCount ? formatMoney(countedTotal) : '—'}</span>
                     </div>
                   </div>
                 </div>
@@ -2156,9 +2192,9 @@ export default function EndOfDay() {
                         type="number" 
                         step="0.01" 
                         id="inputCashCounted"
-                        value={cashCounted || ''} 
-                        onChange={(e) => setCountedValues(prev => ({ ...prev, Cash: parseFloat(e.target.value) || 0 }))}
-                        placeholder="0.00"
+                        value={countedInputs.Cash} 
+                        onChange={(e) => handleCountInputChange('Cash', e.target.value)}
+                        placeholder=""
                         className="w-full text-right px-3 py-1.5 text-[16px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded focus:outline-none focus:ring-1 focus:ring-sky-500 font-mono text-slate-900 dark:text-white"
                       />
                     </td>
@@ -2212,11 +2248,11 @@ export default function EndOfDay() {
                       {formatMoney(totalCashSales)}
                     </td>
                     <td className="border border-[#dcdcdc] dark:border-slate-700 text-right font-mono font-bold text-slate-900 dark:text-white py-2 px-3.5 text-[16px]" id="dispCountedCashNet">
-                      {formatMoney(countedCashNet)}
+                      {isCashEntered ? formatMoney(countedCashNet) : '—'}
                     </td>
                     <td className="border border-[#dcdcdc] dark:border-slate-700 p-1.5">
-                      <div className={getDiffBoxClass(diffCash, true)} id="dispDiffCash">
-                        {formatMoney(diffCash, true)}
+                      <div className={getDiffBoxClass(isCashEntered ? diffCash : 0, true)} id="dispDiffCash">
+                        {isCashEntered ? formatMoney(diffCash, true) : '—'}
                       </div>
                     </td>
                   </tr>
@@ -2242,15 +2278,15 @@ export default function EndOfDay() {
                         type="number" 
                         step="0.01" 
                         id="inputCardCounted"
-                        value={cardCounted || ''} 
-                        onChange={(e) => setCountedValues(prev => ({ ...prev, Card: parseFloat(e.target.value) || 0, 'Debit Card': parseFloat(e.target.value) || 0 }))}
-                        placeholder="0.00"
+                        value={countedInputs.Card} 
+                        onChange={(e) => handleCountInputChange('Card', e.target.value)}
+                        placeholder=""
                         className="w-full text-right px-3 py-1.5 text-[16px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded focus:outline-none focus:ring-1 focus:ring-sky-500 font-mono text-slate-900 dark:text-white"
                       />
                     </td>
                     <td className="border border-[#dcdcdc] dark:border-slate-700 p-1.5">
-                      <div className={getDiffBoxClass(diffCard)} id="dispDiffCard">
-                        {formatMoney(diffCard, true)}
+                      <div className={getDiffBoxClass(isCardEntered ? diffCard : 0)} id="dispDiffCard">
+                        {isCardEntered ? formatMoney(diffCard, true) : '—'}
                       </div>
                     </td>
                   </tr>
@@ -2289,15 +2325,15 @@ export default function EndOfDay() {
                         <input 
                           type="number" 
                           step="0.01" 
-                          value={otherCounted || ''} 
-                          onChange={(e) => setCountedValues(prev => ({ ...prev, Other: parseFloat(e.target.value) || 0 }))}
-                          placeholder="0.00"
+                          value={countedInputs.Other} 
+                          onChange={(e) => handleCountInputChange('Other', e.target.value)}
+                          placeholder=""
                           className="w-full text-right px-3 py-1.5 text-[16px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded focus:outline-none focus:ring-1 focus:ring-sky-500 font-mono text-slate-900 dark:text-white"
                         />
                       </td>
                       <td className="border border-[#dcdcdc] dark:border-slate-700 p-1.5">
-                        <div className={getDiffBoxClass(diffOther)}>
-                          {formatMoney(diffOther, true)}
+                        <div className={getDiffBoxClass(isOtherEntered ? diffOther : 0)}>
+                          {isOtherEntered ? formatMoney(diffOther, true) : '—'}
                         </div>
                       </td>
                     </tr>
@@ -2312,11 +2348,11 @@ export default function EndOfDay() {
                       {formatMoney(calculatedTotal)}
                     </td>
                     <td className="border border-[#dcdcdc] dark:border-slate-700 text-right font-mono font-bold text-[17px] py-2.5 px-3.5" id="dispCountedTotal">
-                      {formatMoney(countedTotal)}
+                      {hasAnyCount ? formatMoney(countedTotal) : '—'}
                     </td>
                     <td className="border border-[#dcdcdc] dark:border-slate-700 p-1.5">
-                      <div className={getDiffBoxClass(diffTotal, true)} id="dispDiffTotal">
-                        {formatMoney(diffTotal, true)}
+                      <div className={getDiffBoxClass(hasAnyCount ? diffTotal : 0, true)} id="dispDiffTotal">
+                        {hasAnyCount ? formatMoney(diffTotal, true) : '—'}
                       </div>
                     </td>
                   </tr>
@@ -2663,6 +2699,7 @@ export default function EndOfDay() {
           onConfirm={(total) => {
             if (showCashCounter === 'counted') {
               setCountedValues(prev => ({ ...prev, 'Cash': total }));
+              setCountedInputs(prev => ({ ...prev, Cash: total.toFixed(2) }));
             } else {
               setStartingBalance(total);
             }

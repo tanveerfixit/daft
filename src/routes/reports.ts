@@ -741,8 +741,15 @@ router.post('/eod', async (req: any, res, next) => {
       reportDate,
       totalSales: serverTotalSales,
       totalDeposits: serverTotalDeposits,
+      totalCash: serverTotalCash,
+      totalCard: serverTotalCard,
+      totalOther: serverTotalOther,
+      totalWallet: serverTotalWallet,
+      startingBalance,
       cashCounted,
       cashDiff: serverCashDiff,
+      cardCounted,
+      comments,
       savedBy: req.user?.name || 'Staff',
       isUpdate: Boolean(prevReport)
     });
