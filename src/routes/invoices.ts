@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { pool, query, queryOne, execute, getBranchPrefix } from '../mysql.js';
 import { z } from 'zod';
 import { sendInvoiceEmail } from '../services/mailer.js';
+import { dispatchSerializedSaleSms } from '../services/smsService.js';
 import { sanitizeCsvCell } from '../middleware/security.js';
 import { refundInvoiceSchema, sendInvoiceEmailSchema } from '../validators/schemas.js';
 import { ACTIVITY_TYPES, formatAuditValue, recordAudit } from '../utils/activityLogger.js';
@@ -1147,6 +1148,23 @@ router.post('/', async (req: any, res, next) => {
 
     const invoiceObj = (fullInvoiceRows as any[])[0];
     if (!invoiceObj) throw new Error('Failed to retrieve created invoice record');
+
+    const soldSerializedItems = (fullItems as any[]).filter(fi => Boolean(fi.device_id));
+    if (soldSerializedItems.length > 0) {
+      void dispatchSerializedSaleSms({
+        businessId: req.user.business_id,
+        branchId: effectiveBranchId,
+        invoiceId,
+        invoiceNumber,
+        cashierName: req.user?.name || 'Staff',
+        devices: soldSerializedItems.map(fi => ({
+          device_id: Number(fi.device_id),
+          product_name: fi.product_name || 'Device',
+          imei: fi.imei || null,
+          total: Number(fi.total || 0)
+        }))
+      });
+    }
 
     res.json({
       ...invoiceObj,

@@ -1,6 +1,16 @@
 import { Router } from 'express';
 import { pool, query, queryOne, execute, syncBusinessTimezone, resolveTimezoneOffset } from '../mysql.js';
 import { z } from 'zod';
+import { encryptSecret } from '../utils/crypto.js';
+import {
+  DEFAULT_SMS_API_URL,
+  DEFAULT_SMS_RECIPIENTS,
+  DEFAULT_SMS_SENDER_ID,
+  getRecentSmsLogs,
+  getSmsConfig,
+  parseRecipients,
+  sendSendmodeSms
+} from '../services/smsService.js';
 
 const router = Router();
 
@@ -898,6 +908,121 @@ router.get('/speed-grid/search-products', async (req: any, res, next) => {
 
     const rows = await query<any>(sql, params);
     res.json(rows);
+  } catch (e: any) { next(e); }
+});
+
+// ─── SMS Settings & Logs ──────────────────────────────────────────────────────
+
+router.get('/sms-settings', async (req: any, res, next) => {
+  try {
+    const businessId = req.user?.business_id;
+    if (!businessId) return res.status(400).json({ error: 'Business context missing' });
+
+    const cfg = await getSmsConfig(businessId);
+    const maskedKey = cfg.api_key
+      ? `${'*'.repeat(Math.max(4, cfg.api_key.length - 4))}${cfg.api_key.slice(-4)}`
+      : '';
+
+    res.json({
+      is_enabled: cfg.is_enabled,
+      api_url: cfg.api_url,
+      api_key_masked: maskedKey,
+      has_api_key: Boolean(cfg.api_key),
+      sender_id: cfg.sender_id,
+      notify_on_serialized_sale: cfg.notify_on_serialized_sale,
+      sale_recipient_phones: cfg.sale_recipient_phones,
+      notify_on_eod_save: cfg.notify_on_eod_save,
+      eod_recipient_phones: cfg.eod_recipient_phones
+    });
+  } catch (e: any) { next(e); }
+});
+
+const smsSettingsSchema = z.object({
+  is_enabled: z.boolean().optional(),
+  api_url: z.string().trim().max(255).optional(),
+  api_key: z.string().trim().max(500).optional(),
+  sender_id: z.string().trim().max(20).optional(),
+  notify_on_serialized_sale: z.boolean().optional(),
+  sale_recipient_phones: z.string().max(1000).optional(),
+  notify_on_eod_save: z.boolean().optional(),
+  eod_recipient_phones: z.string().max(1000).optional()
+});
+
+router.post('/sms-settings', async (req: any, res, next) => {
+  try {
+    const businessId = req.user?.business_id;
+    if (!businessId) return res.status(400).json({ error: 'Business context missing' });
+
+    const data = smsSettingsSchema.parse(req.body);
+    const existing: any = await queryOne('SELECT * FROM sms_settings WHERE business_id = ? LIMIT 1', [businessId]);
+
+    const rawKey = data.api_key?.trim() || '';
+    const isMaskedPlaceholder = rawKey.startsWith('****');
+    let nextEncryptedKey = existing?.api_key || null;
+    if (rawKey && !isMaskedPlaceholder) {
+      nextEncryptedKey = encryptSecret(rawKey);
+    }
+
+    const isEnabled = data.is_enabled !== undefined ? (data.is_enabled ? 1 : 0) : (existing?.is_enabled ? 1 : 0);
+    const apiUrl = data.api_url || existing?.api_url || DEFAULT_SMS_API_URL;
+    const senderId = (data.sender_id || existing?.sender_id || DEFAULT_SMS_SENDER_ID).slice(0, 11);
+    const notifySale = data.notify_on_serialized_sale !== undefined ? (data.notify_on_serialized_sale ? 1 : 0) : (existing?.notify_on_serialized_sale ?? 1);
+    const salePhones = data.sale_recipient_phones !== undefined ? data.sale_recipient_phones : (existing?.sale_recipient_phones ?? DEFAULT_SMS_RECIPIENTS);
+    const notifyEod = data.notify_on_eod_save !== undefined ? (data.notify_on_eod_save ? 1 : 0) : (existing?.notify_on_eod_save ?? 1);
+    const eodPhones = data.eod_recipient_phones !== undefined ? data.eod_recipient_phones : (existing?.eod_recipient_phones ?? DEFAULT_SMS_RECIPIENTS);
+
+    await execute(
+      `INSERT INTO sms_settings
+        (business_id, is_enabled, api_url, api_key, sender_id, notify_on_serialized_sale, sale_recipient_phones, notify_on_eod_save, eod_recipient_phones)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+        is_enabled = VALUES(is_enabled),
+        api_url = VALUES(api_url),
+        api_key = VALUES(api_key),
+        sender_id = VALUES(sender_id),
+        notify_on_serialized_sale = VALUES(notify_on_serialized_sale),
+        sale_recipient_phones = VALUES(sale_recipient_phones),
+        notify_on_eod_save = VALUES(notify_on_eod_save),
+        eod_recipient_phones = VALUES(eod_recipient_phones)`,
+      [businessId, isEnabled, apiUrl, nextEncryptedKey, senderId, notifySale, salePhones, notifyEod, eodPhones]
+    );
+
+    res.json({ success: true });
+  } catch (e: any) { next(e); }
+});
+
+router.post('/sms-settings/test', async (req: any, res, next) => {
+  try {
+    const businessId = req.user?.business_id;
+    if (!businessId) return res.status(400).json({ error: 'Business context missing' });
+
+    const { phone, message } = z.object({
+      phone: z.string().trim().min(7, 'Phone number is required'),
+      message: z.string().trim().min(1).max(320).optional()
+    }).parse(req.body);
+
+    const recipients = parseRecipients(phone);
+    const result = await sendSendmodeSms({
+      businessId,
+      branchId: req.user?.branch_id ?? null,
+      recipients,
+      message: message || 'EPOS SMS test message from Phone Lab.',
+      eventType: 'test'
+    });
+
+    if (!result.success) {
+      return res.status(400).json({ error: result.error || 'Failed to send test SMS', response: result.responseText });
+    }
+    res.json({ success: true, response: result.responseText });
+  } catch (e: any) { next(e); }
+});
+
+router.get('/sms-logs', async (req: any, res, next) => {
+  try {
+    const businessId = req.user?.business_id;
+    if (!businessId) return res.status(400).json({ error: 'Business context missing' });
+    const logs = await getRecentSmsLogs(businessId, Number(req.query.limit) || 30);
+    res.json(logs);
   } catch (e: any) { next(e); }
 });
 

@@ -3,6 +3,7 @@ import { pool, query, queryOne, execute } from '../mysql.js';
 import { z } from 'zod';
 import { sanitizeCsvCell } from '../middleware/security.js';
 import { ACTIVITY_TYPES, STANDARD_ACTIVITY_TYPES, recordAudit } from '../utils/activityLogger.js';
+import { dispatchEodSavedSms } from '../services/smsService.js';
 
 const router = Router();
 
@@ -732,6 +733,20 @@ router.post('/eod', async (req: any, res, next) => {
     });
 
     await conn.commit();
+
+    void dispatchEodSavedSms({
+      businessId: req.user.business_id,
+      branchId: targetBranchId,
+      reportId,
+      reportDate,
+      totalSales: serverTotalSales,
+      totalDeposits: serverTotalDeposits,
+      cashCounted,
+      cashDiff: serverCashDiff,
+      savedBy: req.user?.name || 'Staff',
+      isUpdate: Boolean(prevReport)
+    });
+
     res.json({
       success: true,
       id: reportId,

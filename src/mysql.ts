@@ -227,7 +227,7 @@ export async function getBranchPrefix(branchId?: number | null, fallback = 'SKU'
 
 // ─── Schema Initialisation ───────────────────────────────────────────────────
 
-export const CURRENT_SCHEMA_VERSION = '2026_11_DEVICE_SOLD_STATUS_V3';
+export const CURRENT_SCHEMA_VERSION = '2026_12_SMS_SERVICE_V1';
 
 async function ensureIndex(conn: any, tableName: string, indexName: string, columns: string) {
   try {
@@ -981,6 +981,42 @@ export async function initSchema() {
         pass VARCHAR(255),
         from_name VARCHAR(255) DEFAULT 'EPOS System',
         from_email VARCHAR(255),
+        FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+      )
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS sms_settings (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id INT NOT NULL UNIQUE,
+        is_enabled TINYINT(1) DEFAULT 0,
+        api_url VARCHAR(255) DEFAULT 'https://rest.sendmode.com/v2/send',
+        api_key TEXT,
+        sender_id VARCHAR(20) DEFAULT 'Sendmode',
+        notify_on_serialized_sale TINYINT(1) DEFAULT 1,
+        sale_recipient_phones TEXT,
+        notify_on_eod_save TINYINT(1) DEFAULT 1,
+        eod_recipient_phones TEXT,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+      )
+    `);
+
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS sms_logs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id INT NOT NULL,
+        branch_id INT NULL,
+        event_type VARCHAR(50) NOT NULL,
+        reference_type VARCHAR(50) NULL,
+        reference_id INT NULL,
+        recipient_phone VARCHAR(40) NOT NULL,
+        message_body TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'sent',
+        provider_response TEXT NULL,
+        error_message TEXT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_sms_logs_biz_created (business_id, created_at),
         FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
       )
     `);

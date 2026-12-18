@@ -1015,6 +1015,40 @@ async function initSchema() {
       )
     `);
     await conn.query(`
+      CREATE TABLE IF NOT EXISTS sms_settings (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id INT NOT NULL UNIQUE,
+        is_enabled TINYINT(1) DEFAULT 0,
+        api_url VARCHAR(255) DEFAULT 'https://rest.sendmode.com/v2/send',
+        api_key TEXT,
+        sender_id VARCHAR(20) DEFAULT 'Sendmode',
+        notify_on_serialized_sale TINYINT(1) DEFAULT 1,
+        sale_recipient_phones TEXT,
+        notify_on_eod_save TINYINT(1) DEFAULT 1,
+        eod_recipient_phones TEXT,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+      )
+    `);
+    await conn.query(`
+      CREATE TABLE IF NOT EXISTS sms_logs (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        business_id INT NOT NULL,
+        branch_id INT NULL,
+        event_type VARCHAR(50) NOT NULL,
+        reference_type VARCHAR(50) NULL,
+        reference_id INT NULL,
+        recipient_phone VARCHAR(40) NOT NULL,
+        message_body TEXT NOT NULL,
+        status VARCHAR(20) NOT NULL DEFAULT 'sent',
+        provider_response TEXT NULL,
+        error_message TEXT NULL,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        INDEX idx_sms_logs_biz_created (business_id, created_at),
+        FOREIGN KEY (business_id) REFERENCES businesses(id) ON DELETE CASCADE
+      )
+    `);
+    await conn.query(`
       CREATE TABLE IF NOT EXISTS subscription_plans (
         id INT AUTO_INCREMENT PRIMARY KEY,
         name VARCHAR(100),
@@ -1743,7 +1777,7 @@ var init_mysql = __esm({
       }
     });
     connectionChecked = false;
-    CURRENT_SCHEMA_VERSION = "2026_11_DEVICE_SOLD_STATUS_V3";
+    CURRENT_SCHEMA_VERSION = "2026_12_SMS_SERVICE_V1";
   }
 });
 
@@ -5687,6 +5721,217 @@ var init_customers = __esm({
   }
 });
 
+// src/services/smsService.ts
+function parseRecipients(raw) {
+  if (!raw) return [];
+  const parts = String(raw).split(/[,;\n\r]+/).map((p) => p.trim().replace(/[\s()-]/g, "")).filter((p) => p.length >= 7);
+  return Array.from(new Set(parts));
+}
+async function getSmsConfig(businessId) {
+  const envKey = process.env.SMS_API_KEY?.trim() || "";
+  const row = await queryOne(
+    "SELECT * FROM sms_settings WHERE business_id = ? LIMIT 1",
+    [businessId]
+  ).catch(() => null);
+  if (!row) {
+    return {
+      is_enabled: Boolean(envKey),
+      api_url: DEFAULT_SMS_API_URL,
+      api_key: envKey,
+      sender_id: DEFAULT_SMS_SENDER_ID,
+      notify_on_serialized_sale: true,
+      sale_recipient_phones: DEFAULT_SMS_RECIPIENTS,
+      notify_on_eod_save: true,
+      eod_recipient_phones: DEFAULT_SMS_RECIPIENTS
+    };
+  }
+  let decryptedKey = "";
+  if (row.api_key) {
+    try {
+      decryptedKey = decryptSecret(String(row.api_key));
+    } catch {
+      decryptedKey = String(row.api_key);
+    }
+  }
+  return {
+    is_enabled: Boolean(row.is_enabled),
+    api_url: row.api_url?.trim() || DEFAULT_SMS_API_URL,
+    api_key: decryptedKey || envKey,
+    sender_id: (row.sender_id?.trim() || DEFAULT_SMS_SENDER_ID).slice(0, 11),
+    notify_on_serialized_sale: row.notify_on_serialized_sale !== 0,
+    sale_recipient_phones: row.sale_recipient_phones ?? DEFAULT_SMS_RECIPIENTS,
+    notify_on_eod_save: row.notify_on_eod_save !== 0,
+    eod_recipient_phones: row.eod_recipient_phones ?? DEFAULT_SMS_RECIPIENTS
+  };
+}
+async function sendSendmodeSms(opts) {
+  const cfg = { ...await getSmsConfig(opts.businessId), ...opts.overrideConfig || {} };
+  const cleanRecipients = Array.from(
+    new Set(opts.recipients.map((r) => r.trim().replace(/[\s()-]/g, "")).filter((r) => r.length >= 7))
+  );
+  if (!cfg.api_key) {
+    const err = "SMS API key is not configured";
+    await logSmsAttempt(opts, cleanRecipients, "failed", null, err);
+    return { success: false, status: 0, responseText: "", error: err };
+  }
+  if (cleanRecipients.length === 0) {
+    const err = "No valid recipient phone numbers configured";
+    await logSmsAttempt(opts, ["none"], "failed", null, err);
+    return { success: false, status: 0, responseText: "", error: err };
+  }
+  const payloadObj = {
+    messagetext: opts.message,
+    senderid: cfg.sender_id || DEFAULT_SMS_SENDER_ID,
+    recipients: cleanRecipients
+  };
+  const formBody = new URLSearchParams({
+    message: JSON.stringify(payloadObj)
+  }).toString();
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8e3);
+  try {
+    const resp = await fetch(cfg.api_url || DEFAULT_SMS_API_URL, {
+      method: "POST",
+      headers: {
+        Authorization: cfg.api_key,
+        "Content-Type": "application/x-www-form-urlencoded"
+      },
+      body: formBody,
+      signal: controller.signal
+    });
+    const responseText = await resp.text().catch(() => "");
+    const ok = resp.ok;
+    await logSmsAttempt(
+      opts,
+      cleanRecipients,
+      ok ? "sent" : "failed",
+      responseText,
+      ok ? null : `HTTP ${resp.status}: ${responseText.slice(0, 300)}`
+    );
+    return {
+      success: ok,
+      status: resp.status,
+      responseText,
+      error: ok ? void 0 : `Gateway returned HTTP ${resp.status}`
+    };
+  } catch (err) {
+    const errMsg = err?.name === "AbortError" ? "SMS gateway request timed out (8s)" : err?.message || "Unknown SMS error";
+    await logSmsAttempt(opts, cleanRecipients, "failed", null, errMsg);
+    return { success: false, status: 0, responseText: "", error: errMsg };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+async function logSmsAttempt(opts, recipients, status, providerResponse, errorMessage) {
+  try {
+    for (const phone of recipients) {
+      await execute(
+        `INSERT INTO sms_logs
+         (business_id, branch_id, event_type, reference_type, reference_id, recipient_phone, message_body, status, provider_response, error_message)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          opts.businessId,
+          opts.branchId ?? null,
+          opts.eventType,
+          opts.referenceType ?? null,
+          opts.referenceId ?? null,
+          phone,
+          opts.message,
+          status,
+          providerResponse ? providerResponse.slice(0, 1e3) : null,
+          errorMessage ? errorMessage.slice(0, 500) : null
+        ]
+      );
+    }
+  } catch (logErr) {
+    console.warn("[SMS] Failed to write sms_logs:", logErr?.message);
+  }
+}
+async function resolveBranchLabel(branchId) {
+  if (!branchId) return "Store";
+  try {
+    const row = await queryOne("SELECT name FROM branches WHERE id = ? LIMIT 1", [branchId]);
+    return row?.name || "Store";
+  } catch {
+    return "Store";
+  }
+}
+async function dispatchSerializedSaleSms(params) {
+  try {
+    if (!params.devices || params.devices.length === 0) return;
+    const cfg = await getSmsConfig(params.businessId);
+    if (!cfg.is_enabled || !cfg.notify_on_serialized_sale) return;
+    const recipients = parseRecipients(cfg.sale_recipient_phones);
+    if (recipients.length === 0) return;
+    const branchName = await resolveBranchLabel(params.branchId);
+    let msg;
+    if (params.devices.length === 1) {
+      const d = params.devices[0];
+      const imeiLabel = d.imei ? `IMEI: ${d.imei}` : `Device #${d.device_id}`;
+      msg = `[${branchName}] Sold: ${d.product_name} (${imeiLabel}) for \u20AC${Number(d.total || 0).toFixed(2)} on ${params.invoiceNumber} by ${params.cashierName}.`;
+    } else {
+      const totalAmt = params.devices.reduce((s, d) => s + Number(d.total || 0), 0);
+      const summary = params.devices.map((d) => `${d.product_name} [${d.imei || `#${d.device_id}`}]`).join(", ");
+      msg = `[${branchName}] Sold ${params.devices.length} devices (\u20AC${totalAmt.toFixed(2)}) on ${params.invoiceNumber} by ${params.cashierName}: ${summary}`.slice(0, 320);
+    }
+    await sendSendmodeSms({
+      businessId: params.businessId,
+      branchId: params.branchId,
+      recipients,
+      message: msg,
+      eventType: "serialized_sale",
+      referenceType: "invoice",
+      referenceId: params.invoiceId
+    });
+  } catch (err) {
+    console.warn("[SMS] dispatchSerializedSaleSms failed:", err?.message);
+  }
+}
+async function dispatchEodSavedSms(params) {
+  try {
+    const cfg = await getSmsConfig(params.businessId);
+    if (!cfg.is_enabled || !cfg.notify_on_eod_save) return;
+    const recipients = parseRecipients(cfg.eod_recipient_phones);
+    if (recipients.length === 0) return;
+    const branchName = await resolveBranchLabel(params.branchId);
+    const diffPrefix = params.cashDiff >= 0 ? "+" : "";
+    const msg = `[${branchName}] EOD ${params.reportDate} ${params.isUpdate ? "Updated" : "Saved"}: Sales \u20AC${params.totalSales.toFixed(2)}, Deposits \u20AC${params.totalDeposits.toFixed(2)}, Cash \u20AC${params.cashCounted.toFixed(2)} (Diff ${diffPrefix}\u20AC${params.cashDiff.toFixed(2)}) by ${params.savedBy}.`;
+    await sendSendmodeSms({
+      businessId: params.businessId,
+      branchId: params.branchId,
+      recipients,
+      message: msg,
+      eventType: "eod_save",
+      referenceType: "closing_report",
+      referenceId: params.reportId
+    });
+  } catch (err) {
+    console.warn("[SMS] dispatchEodSavedSms failed:", err?.message);
+  }
+}
+async function getRecentSmsLogs(businessId, limit = 30) {
+  const safeLimit = Math.min(100, Math.max(1, Number(limit) || 30));
+  return await query(
+    `SELECT l.*, b.name as branch_name
+     FROM sms_logs l
+     LEFT JOIN branches b ON l.branch_id = b.id
+     WHERE l.business_id = ?
+     ORDER BY l.created_at DESC
+     LIMIT ${safeLimit}`,
+    [businessId]
+  );
+}
+var DEFAULT_SMS_RECIPIENTS, DEFAULT_SMS_API_URL, DEFAULT_SMS_SENDER_ID;
+var init_smsService = __esm({
+  "src/services/smsService.ts"() {
+    init_mysql();
+    init_crypto();
+    DEFAULT_SMS_RECIPIENTS = "+353892541111, +353871133490";
+    DEFAULT_SMS_API_URL = "https://rest.sendmode.com/v2/send";
+    DEFAULT_SMS_SENDER_ID = "Sendmode";
+  }
+});
+
 // src/routes/invoices.ts
 var invoices_exports = {};
 __export(invoices_exports, {
@@ -5699,6 +5944,7 @@ var init_invoices = __esm({
   "src/routes/invoices.ts"() {
     init_mysql();
     init_mailer();
+    init_smsService();
     init_security();
     init_schemas();
     init_activityLogger();
@@ -6742,6 +6988,22 @@ var init_invoices = __esm({
     `, [invoiceId]);
         const invoiceObj = fullInvoiceRows[0];
         if (!invoiceObj) throw new Error("Failed to retrieve created invoice record");
+        const soldSerializedItems = fullItems.filter((fi) => Boolean(fi.device_id));
+        if (soldSerializedItems.length > 0) {
+          void dispatchSerializedSaleSms({
+            businessId: req.user.business_id,
+            branchId: effectiveBranchId,
+            invoiceId,
+            invoiceNumber,
+            cashierName: req.user?.name || "Staff",
+            devices: soldSerializedItems.map((fi) => ({
+              device_id: Number(fi.device_id),
+              product_name: fi.product_name || "Device",
+              imei: fi.imei || null,
+              total: Number(fi.total || 0)
+            }))
+          });
+        }
         res.json({
           ...invoiceObj,
           items: fullItems,
@@ -7621,6 +7883,7 @@ var init_reports = __esm({
     init_mysql();
     init_security();
     init_activityLogger();
+    init_smsService();
     router6 = Router6();
     router6.get("/dashboard-stats", async (req, res, next) => {
       const { startDate, endDate } = req.query;
@@ -8294,6 +8557,18 @@ var init_reports = __esm({
           strict: true
         });
         await conn.commit();
+        void dispatchEodSavedSms({
+          businessId: req.user.business_id,
+          branchId: targetBranchId,
+          reportId,
+          reportDate,
+          totalSales: serverTotalSales,
+          totalDeposits: serverTotalDeposits,
+          cashCounted,
+          cashDiff: serverCashDiff,
+          savedBy: req.user?.name || "Staff",
+          isUpdate: Boolean(prevReport)
+        });
         res.json({
           success: true,
           id: reportId,
@@ -8432,10 +8707,12 @@ async function ensureDefaultSpeedGridCategories(businessId) {
     }
   }
 }
-var router7, settingsSchema, popupSettingsSchema, authSettingsSchema, companySchema, paymentMethodsSchema, printerSettingsSchema, thermalPrinterSettingsSchema, categoryManufacturerSchema, supplierSchema, DEFAULT_SPEED_GRID_CATEGORIES, settings_default;
+var router7, settingsSchema, popupSettingsSchema, authSettingsSchema, companySchema, paymentMethodsSchema, printerSettingsSchema, thermalPrinterSettingsSchema, categoryManufacturerSchema, supplierSchema, DEFAULT_SPEED_GRID_CATEGORIES, smsSettingsSchema, settings_default;
 var init_settings = __esm({
   "src/routes/settings.ts"() {
     init_mysql();
+    init_crypto();
+    init_smsService();
     router7 = Router7();
     router7.get("/settings", async (req, res, next) => {
       try {
@@ -9274,6 +9551,110 @@ var init_settings = __esm({
         sql += " ORDER BY p.name ASC LIMIT 30";
         const rows = await query(sql, params);
         res.json(rows);
+      } catch (e) {
+        next(e);
+      }
+    });
+    router7.get("/sms-settings", async (req, res, next) => {
+      try {
+        const businessId = req.user?.business_id;
+        if (!businessId) return res.status(400).json({ error: "Business context missing" });
+        const cfg = await getSmsConfig(businessId);
+        const maskedKey = cfg.api_key ? `${"*".repeat(Math.max(4, cfg.api_key.length - 4))}${cfg.api_key.slice(-4)}` : "";
+        res.json({
+          is_enabled: cfg.is_enabled,
+          api_url: cfg.api_url,
+          api_key_masked: maskedKey,
+          has_api_key: Boolean(cfg.api_key),
+          sender_id: cfg.sender_id,
+          notify_on_serialized_sale: cfg.notify_on_serialized_sale,
+          sale_recipient_phones: cfg.sale_recipient_phones,
+          notify_on_eod_save: cfg.notify_on_eod_save,
+          eod_recipient_phones: cfg.eod_recipient_phones
+        });
+      } catch (e) {
+        next(e);
+      }
+    });
+    smsSettingsSchema = z8.object({
+      is_enabled: z8.boolean().optional(),
+      api_url: z8.string().trim().max(255).optional(),
+      api_key: z8.string().trim().max(500).optional(),
+      sender_id: z8.string().trim().max(20).optional(),
+      notify_on_serialized_sale: z8.boolean().optional(),
+      sale_recipient_phones: z8.string().max(1e3).optional(),
+      notify_on_eod_save: z8.boolean().optional(),
+      eod_recipient_phones: z8.string().max(1e3).optional()
+    });
+    router7.post("/sms-settings", async (req, res, next) => {
+      try {
+        const businessId = req.user?.business_id;
+        if (!businessId) return res.status(400).json({ error: "Business context missing" });
+        const data = smsSettingsSchema.parse(req.body);
+        const existing = await queryOne("SELECT * FROM sms_settings WHERE business_id = ? LIMIT 1", [businessId]);
+        const rawKey = data.api_key?.trim() || "";
+        const isMaskedPlaceholder = rawKey.startsWith("****");
+        let nextEncryptedKey = existing?.api_key || null;
+        if (rawKey && !isMaskedPlaceholder) {
+          nextEncryptedKey = encryptSecret(rawKey);
+        }
+        const isEnabled = data.is_enabled !== void 0 ? data.is_enabled ? 1 : 0 : existing?.is_enabled ? 1 : 0;
+        const apiUrl = data.api_url || existing?.api_url || DEFAULT_SMS_API_URL;
+        const senderId = (data.sender_id || existing?.sender_id || DEFAULT_SMS_SENDER_ID).slice(0, 11);
+        const notifySale = data.notify_on_serialized_sale !== void 0 ? data.notify_on_serialized_sale ? 1 : 0 : existing?.notify_on_serialized_sale ?? 1;
+        const salePhones = data.sale_recipient_phones !== void 0 ? data.sale_recipient_phones : existing?.sale_recipient_phones ?? DEFAULT_SMS_RECIPIENTS;
+        const notifyEod = data.notify_on_eod_save !== void 0 ? data.notify_on_eod_save ? 1 : 0 : existing?.notify_on_eod_save ?? 1;
+        const eodPhones = data.eod_recipient_phones !== void 0 ? data.eod_recipient_phones : existing?.eod_recipient_phones ?? DEFAULT_SMS_RECIPIENTS;
+        await execute(
+          `INSERT INTO sms_settings
+        (business_id, is_enabled, api_url, api_key, sender_id, notify_on_serialized_sale, sale_recipient_phones, notify_on_eod_save, eod_recipient_phones)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+        is_enabled = VALUES(is_enabled),
+        api_url = VALUES(api_url),
+        api_key = VALUES(api_key),
+        sender_id = VALUES(sender_id),
+        notify_on_serialized_sale = VALUES(notify_on_serialized_sale),
+        sale_recipient_phones = VALUES(sale_recipient_phones),
+        notify_on_eod_save = VALUES(notify_on_eod_save),
+        eod_recipient_phones = VALUES(eod_recipient_phones)`,
+          [businessId, isEnabled, apiUrl, nextEncryptedKey, senderId, notifySale, salePhones, notifyEod, eodPhones]
+        );
+        res.json({ success: true });
+      } catch (e) {
+        next(e);
+      }
+    });
+    router7.post("/sms-settings/test", async (req, res, next) => {
+      try {
+        const businessId = req.user?.business_id;
+        if (!businessId) return res.status(400).json({ error: "Business context missing" });
+        const { phone, message } = z8.object({
+          phone: z8.string().trim().min(7, "Phone number is required"),
+          message: z8.string().trim().min(1).max(320).optional()
+        }).parse(req.body);
+        const recipients = parseRecipients(phone);
+        const result = await sendSendmodeSms({
+          businessId,
+          branchId: req.user?.branch_id ?? null,
+          recipients,
+          message: message || "EPOS SMS test message from Phone Lab.",
+          eventType: "test"
+        });
+        if (!result.success) {
+          return res.status(400).json({ error: result.error || "Failed to send test SMS", response: result.responseText });
+        }
+        res.json({ success: true, response: result.responseText });
+      } catch (e) {
+        next(e);
+      }
+    });
+    router7.get("/sms-logs", async (req, res, next) => {
+      try {
+        const businessId = req.user?.business_id;
+        if (!businessId) return res.status(400).json({ error: "Business context missing" });
+        const logs = await getRecentSmsLogs(businessId, Number(req.query.limit) || 30);
+        res.json(logs);
       } catch (e) {
         next(e);
       }

@@ -113,6 +113,21 @@ const GettingStarted: React.FC<GettingStartedProps> = ({ initialTab }) => {
     vat_number: ''
   });
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
+  const [smsSettings, setSmsSettings] = useState({
+    is_enabled: false,
+    api_url: 'https://rest.sendmode.com/v2/send',
+    api_key: '',
+    api_key_masked: '',
+    has_api_key: false,
+    sender_id: 'Sendmode',
+    notify_on_serialized_sale: true,
+    sale_recipient_phones: '+353892541111, +353871133490',
+    notify_on_eod_save: true,
+    eod_recipient_phones: '+353892541111, +353871133490'
+  });
+  const [smsLogs, setSmsLogs] = useState<any[]>([]);
+  const [testSmsPhone, setTestSmsPhone] = useState('+353892541111');
+  const [sendingTestSms, setSendingTestSms] = useState(false);
   const [printerSettings, setPrinterSettings] = useState<PrinterSettingsData>({
     label_size: '2.25" (57mm) x 1.25" (32mm) Dymo 11354 / 30334',
     barcode_length: 20,
@@ -1034,8 +1049,84 @@ const GettingStarted: React.FC<GettingStartedProps> = ({ initialTab }) => {
           })
           .catch(err => console.error('Error fetching invoices list for thermal preview:', err));
       }
+    } else if (activeTab === 'sms-alerts') {
+      fetch('/api/sms-settings')
+        .then(res => res.ok ? res.json() : null)
+        .then(data => {
+          if (data) {
+            setSmsSettings(prev => ({
+              ...prev,
+              ...data,
+              api_key: data.api_key_masked || ''
+            }));
+          }
+        })
+        .catch(err => console.error('Error fetching SMS settings:', err));
+      fetch('/api/sms-logs?limit=25')
+        .then(res => res.ok ? res.json() : [])
+        .then(rows => setSmsLogs(Array.isArray(rows) ? rows : []))
+        .catch(err => console.error('Error fetching SMS logs:', err));
     }
   }, [activeTab]);
+
+  const handleSaveSmsSettings = async () => {
+    setIsSaving(true);
+    setMessage(null);
+    try {
+      const response = await fetch('/api/sms-settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          is_enabled: smsSettings.is_enabled,
+          api_url: smsSettings.api_url,
+          api_key: smsSettings.api_key,
+          sender_id: smsSettings.sender_id,
+          notify_on_serialized_sale: smsSettings.notify_on_serialized_sale,
+          sale_recipient_phones: smsSettings.sale_recipient_phones,
+          notify_on_eod_save: smsSettings.notify_on_eod_save,
+          eod_recipient_phones: smsSettings.eod_recipient_phones
+        })
+      });
+      if (response.ok) {
+        setMessage({ type: 'success', text: 'SMS settings saved successfully!' });
+        const refreshed = await fetch('/api/sms-settings').then(r => r.ok ? r.json() : null);
+        if (refreshed) {
+          setSmsSettings(prev => ({ ...prev, ...refreshed, api_key: refreshed.api_key_masked || '' }));
+        }
+      } else {
+        const err = await response.json().catch(() => ({}));
+        setMessage({ type: 'error', text: err.error || 'Failed to save SMS settings.' });
+      }
+    } catch {
+      setMessage({ type: 'error', text: 'An error occurred saving SMS settings.' });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleSendTestSms = async () => {
+    if (!testSmsPhone.trim()) return;
+    setSendingTestSms(true);
+    setMessage(null);
+    try {
+      const response = await fetch('/api/sms-settings/test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: testSmsPhone.trim() })
+      });
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        setMessage({ type: 'success', text: `Test SMS sent to ${testSmsPhone.trim()}!` });
+        fetch('/api/sms-logs?limit=25').then(r => r.ok ? r.json() : []).then(rows => setSmsLogs(Array.isArray(rows) ? rows : []));
+      } else {
+        setMessage({ type: 'error', text: data.error || 'Failed to send test SMS.' });
+      }
+    } catch {
+      setMessage({ type: 'error', text: 'Failed to send test SMS.' });
+    } finally {
+      setSendingTestSms(false);
+    }
+  };
 
   const handleSaveSettings = async () => {
     setIsSaving(true);
@@ -1551,6 +1642,7 @@ const GettingStarted: React.FC<GettingStartedProps> = ({ initialTab }) => {
     { id: 'company-info', label: 'Company Information', icon: Building2 },
     { id: 'manage-label-printer', label: 'Manage Label Printer', icon: Printer },
     { id: 'popups-notifications', label: 'Popups & Notifications', icon: Bell },
+    { id: 'sms-alerts', label: 'SMS Alerts (Sendmode)', icon: Smartphone },
     { id: 'manage-taxes', label: 'Manage Taxes', icon: Percent },
     { id: 'payment-options', label: 'Payment Options', icon: CreditCard },
     { id: 'import-customers', label: 'Import Customers', icon: Users },
@@ -2235,6 +2327,177 @@ const GettingStarted: React.FC<GettingStartedProps> = ({ initialTab }) => {
                     {message.text}
                   </div>
                 )}
+              </div>
+            </div>
+          ) : activeTab === 'sms-alerts' ? (
+            <div className="max-w-4xl space-y-6">
+              <div>
+                <h3 className="font-bold text-slate-800 mb-1" style={{ fontFamily: 'Arial, Helvetica, sans-serif', fontSize: '22px' }}>SMS Alerts (Sendmode)</h3>
+                <p className="text-sm text-slate-500">
+                  Automatically send SMS alerts to managers when a serialized device is sold or when End of Day is saved.
+                </p>
+              </div>
+
+              {message && (
+                <div className={`p-3 rounded text-sm font-medium ${message.type === 'success' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'}`}>
+                  {message.text}
+                </div>
+              )}
+
+              <div className="bg-white border border-slate-200 rounded p-5 space-y-5">
+                <label className="flex items-center justify-between cursor-pointer pb-4 border-b border-slate-200">
+                  <div>
+                    <div className="text-sm font-semibold text-slate-800">Enable SMS Notifications</div>
+                    <div className="text-xs text-slate-500">Master switch for all automated SMS alerts</div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={smsSettings.is_enabled}
+                    onChange={e => setSmsSettings({ ...smsSettings, is_enabled: e.target.checked })}
+                    className="w-4 h-4 cursor-pointer"
+                  />
+                </label>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Sendmode API Access Key</label>
+                    <input
+                      type="text"
+                      value={smsSettings.api_key}
+                      onChange={e => setSmsSettings({ ...smsSettings, api_key: e.target.value })}
+                      placeholder={smsSettings.has_api_key ? 'Saved (enter new key to replace)' : 'Enter Sendmode API Access Key'}
+                      className="w-full border border-slate-300 rounded px-3 py-2 text-sm font-mono outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1">Sender ID (max 11 chars)</label>
+                    <input
+                      type="text"
+                      maxLength={11}
+                      value={smsSettings.sender_id}
+                      onChange={e => setSmsSettings({ ...smsSettings, sender_id: e.target.value })}
+                      placeholder="Sendmode"
+                      className="w-full border border-slate-300 rounded px-3 py-2 text-sm outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-200 space-y-4">
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={smsSettings.notify_on_serialized_sale}
+                        onChange={e => setSmsSettings({ ...smsSettings, notify_on_serialized_sale: e.target.checked })}
+                        className="w-4 h-4 cursor-pointer"
+                      />
+                      <span className="text-sm font-semibold text-slate-800">Notify managers when a serialized device is sold</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={smsSettings.sale_recipient_phones}
+                      onChange={e => setSmsSettings({ ...smsSettings, sale_recipient_phones: e.target.value })}
+                      placeholder="+353892541111, +353871133490"
+                      className="w-full border border-slate-300 rounded px-3 py-2 text-sm font-mono outline-none focus:border-blue-500"
+                    />
+                    <p className="text-xs text-slate-400">Comma-separated manager phone numbers</p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label className="flex items-center gap-2.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={smsSettings.notify_on_eod_save}
+                        onChange={e => setSmsSettings({ ...smsSettings, notify_on_eod_save: e.target.checked })}
+                        className="w-4 h-4 cursor-pointer"
+                      />
+                      <span className="text-sm font-semibold text-slate-800">Notify managers when End of Day is saved</span>
+                    </label>
+                    <input
+                      type="text"
+                      value={smsSettings.eod_recipient_phones}
+                      onChange={e => setSmsSettings({ ...smsSettings, eod_recipient_phones: e.target.value })}
+                      placeholder="+353892541111, +353871133490"
+                      className="w-full border border-slate-300 rounded px-3 py-2 text-sm font-mono outline-none focus:border-blue-500"
+                    />
+                    <p className="text-xs text-slate-400">Comma-separated manager phone numbers</p>
+                  </div>
+                </div>
+
+                <div className="pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
+                  <button
+                    type="button"
+                    onClick={handleSaveSmsSettings}
+                    disabled={isSaving}
+                    className="bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-5 rounded text-sm flex items-center gap-2 disabled:opacity-50 cursor-pointer"
+                  >
+                    <Save size={15} />
+                    {isSaving ? 'Saving...' : 'Save SMS Settings'}
+                  </button>
+
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={testSmsPhone}
+                      onChange={e => setTestSmsPhone(e.target.value)}
+                      placeholder="+353892541111"
+                      className="border border-slate-300 rounded px-3 py-1.5 text-sm font-mono w-44 outline-none focus:border-blue-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleSendTestSms}
+                      disabled={sendingTestSms}
+                      className="bg-slate-800 hover:bg-slate-900 text-white font-medium py-1.5 px-4 rounded text-sm disabled:opacity-50 cursor-pointer"
+                    >
+                      {sendingTestSms ? 'Sending...' : 'Send Test SMS'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div className="bg-white border border-slate-200 rounded overflow-hidden">
+                <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                  <h4 className="text-sm font-semibold text-slate-700">Recent SMS Logs</h4>
+                  <button
+                    type="button"
+                    onClick={() => fetch('/api/sms-logs?limit=25').then(r => r.ok ? r.json() : []).then(rows => setSmsLogs(Array.isArray(rows) ? rows : []))}
+                    className="text-xs text-blue-600 hover:underline cursor-pointer"
+                  >
+                    Refresh
+                  </button>
+                </div>
+                <div className="overflow-x-auto max-h-64">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase">
+                        <th className="py-2 px-3">Date</th>
+                        <th className="py-2 px-3">Event</th>
+                        <th className="py-2 px-3">Recipient</th>
+                        <th className="py-2 px-3">Status</th>
+                        <th className="py-2 px-3">Message</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {smsLogs.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-6 text-center text-slate-400">No SMS logs yet</td>
+                        </tr>
+                      ) : (
+                        smsLogs.map((log: any) => (
+                          <tr key={log.id} className="hover:bg-slate-50">
+                            <td className="py-2 px-3 text-slate-500 whitespace-nowrap">{new Date(log.created_at).toLocaleString()}</td>
+                            <td className="py-2 px-3 font-medium text-slate-700 whitespace-nowrap">{log.event_type}</td>
+                            <td className="py-2 px-3 font-mono text-slate-700 whitespace-nowrap">{log.recipient_phone}</td>
+                            <td className="py-2 px-3 font-semibold whitespace-nowrap">
+                              <span className={log.status === 'sent' ? 'text-emerald-600' : 'text-rose-600'}>{log.status}</span>
+                            </td>
+                            <td className="py-2 px-3 text-slate-600">{log.error_message ? `${log.message_body} (${log.error_message})` : log.message_body}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
               </div>
             </div>
           ) : activeTab === 'manage-eod-report' ? (
